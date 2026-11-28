@@ -67,10 +67,28 @@
             display: block;
         }
 
-        /* ARモード時は背景を透明にしてカメラ映像を映す */
+        /* ARモード時の設定（背景カメラを映しつつ、チャットUIを重ねて表示） */
         #ar-section {
             background-color: transparent;
             z-index: 1;
+        }
+
+        /* ARモード時でも常時表示するオーバーレイUI（チャット・ステータス等） */
+        #ar-overlay-ui {
+            position: fixed;
+            bottom: 20px;
+            left: 16px;
+            right: 16px;
+            z-index: 9998;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+            max-height: 50vh;
+            pointer-events: auto;
+        }
+
+        #ar-section:not(.active) #ar-overlay-ui {
+            display: none; /* ARモード以外ではチャットセクション側のUIを使用するため非表示 */
         }
 
         /* AIチャットモード時のスタイル */
@@ -87,26 +105,34 @@
             display: flex;
         }
 
-        #status {
+        .status-box {
             text-align: center;
             font-size: 0.85rem;
             color: #666;
-            margin-bottom: 12px;
-            padding: 12px;
-            background: #fff;
+            padding: 10px;
+            background: rgba(255, 255, 255, 0.95);
             border-radius: 8px;
             box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+            backdrop-filter: blur(5px);
         }
 
-        #chat-container {
+        .chat-container {
             flex: 1;
             overflow-y: auto;
-            background: #fff;
+            background: rgba(255, 255, 255, 0.9);
             border: 1px solid #ddd;
             border-radius: 12px;
             padding: 12px;
-            margin-bottom: 12px;
+            max-height: 25vh;
             box-shadow: 0 2px 4px rgba(0,0,0,0.05);
+            backdrop-filter: blur(5px);
+        }
+
+        /* チャットモード専用のコンテナ高さ調整 */
+        #chat-section .chat-container {
+            max-height: none;
+            flex: 1;
+            background: #fff;
         }
 
         .message {
@@ -131,7 +157,7 @@
             display: inline-block;
         }
 
-        #input-container {
+        .input-container {
             display: flex;
             gap: 8px;
         }
@@ -142,6 +168,7 @@
             border-radius: 24px;
             font-size: 1rem;
             outline: none;
+            background: rgba(255, 255, 255, 0.95);
         }
         .action-btn {
             background: #007aff;
@@ -163,7 +190,7 @@
         <button id="btn-chat" class="mode-btn" onclick="switchMode('chat')">🤖 AIチャット</button>
     </div>
 
-    <!-- 1. ARモードセクション（※改変せずそのまま維持） -->
+    <!-- 1. ARモードセクション（※ARプログラムの根本は改変せず維持） -->
     <div id="ar-section" class="app-section active">
         <a-scene 
             mindar-image="imageTargetSrc: ./targets.mind;" 
@@ -192,18 +219,31 @@
             <a-light type="ambient" color="#ffffff" intensity="1.2"></a-light>
             <a-light type="directional" position="1 2 1" intensity="0.8"></a-light>
         </a-scene>
+
+        <!-- ARモード時も表示されるチャット＆ダウンロードUIオーバーレイ -->
+        <div id="ar-overlay-ui">
+            <div id="ar-status" class="status-box">
+                ☁️ AIモデル未ダウンロード<br>
+                <button id="ar-init-btn" class="action-btn" style="margin-top: 6px; padding: 6px 14px; font-size: 0.85rem;" onclick="startInitialization()">ダウンロードを許可して起動</button>
+            </div>
+            <div id="ar-chat-container" class="chat-container"></div>
+            <div class="input-container">
+                <input type="text" id="ar-user-input" placeholder="メッセージを入力..." disabled>
+                <button id="ar-send-btn" class="action-btn" onclick="sendMessage()" disabled>送信</button>
+            </div>
+        </div>
     </div>
 
-    <!-- 2. AIチャットモードセクション（ダウンロード許可確認つき） -->
+    <!-- 2. AIチャットモードセクション -->
     <div id="chat-section" class="app-section">
-        <div id="status">
-            ☁️ AIモデルはまだダウンロードされていません<br>
-            <button id="init-btn" class="action-btn" style="margin-top: 8px; padding: 8px 16px;" onclick="startInitialization()">ダウンロードを許可して起動</button>
+        <div id="chat-status" class="status-box" style="margin-bottom: 12px;">
+            ☁️ AIモデル未ダウンロード<br>
+            <button id="chat-init-btn" class="action-btn" style="margin-top: 8px; padding: 8px 16px;" onclick="startInitialization()">ダウンロードを許可して起動</button>
         </div>
-        <div id="chat-container"></div>
-        <div id="input-container">
-            <input type="text" id="user-input" placeholder="メッセージを入力..." disabled>
-            <button id="send-btn" class="action-btn" onclick="sendMessage()" disabled>送信</button>
+        <div id="chat-container" class="chat-container"></div>
+        <div class="input-container" style="margin-top: 12px;">
+            <input type="text" id="chat-user-input" placeholder="メッセージを入力..." disabled>
+            <button id="chat-send-btn" class="action-btn" onclick="sendMessage()" disabled>送信</button>
         </div>
     </div>
 
@@ -214,10 +254,12 @@
         let engine = null;
         const selectedModel = "Qwen2.5-1.5B-Instruct-q4f16_1-MLC";
 
-        const statusDiv = document.getElementById("status");
-        const chatContainer = document.getElementById("chat-container");
-        const userInput = document.getElementById("user-input");
-        const sendBtn = document.getElementById("send-btn");
+        // UI要素の取得（AR用とチャット用の両方を同期）
+        const statusBoxes = [document.getElementById("ar-status"), document.getElementById("chat-status")];
+        const chatContainers = [document.getElementById("ar-chat-container"), document.getElementById("chat-container")];
+        const userInputs = [document.getElementById("ar-user-input"), document.getElementById("chat-user-input")];
+        const sendBtns = [document.getElementById("ar-send-btn"), document.getElementById("chat-send-btn")];
+        const initBtns = [document.getElementById("ar-init-btn"), document.getElementById("chat-init-btn")];
 
         // モード切り替え関数
         window.switchMode = function(mode) {
@@ -236,25 +278,23 @@
                 chatSection.classList.add("active");
                 btnAr.classList.remove("active");
                 btnChat.classList.add("active");
-                chatContainer.scrollTop = chatContainer.scrollHeight;
             }
+            chatContainers.forEach(c => c.scrollTop = c.scrollHeight);
             window.dispatchEvent(new Event('resize'));
         };
 
-        // ユーザーの許可（ボタンクリック ＆ 確認ポップアップ）を得てからダウンロードを開始
+        // ユーザーの許可を得てからモデルのダウンロードと初期化を開始
         window.startInitialization = async function() {
             if (!confirm("AIモデル（約1GB）のダウンロードとブラウザへのキャッシュ保存を開始しますか？")) {
                 return;
             }
 
-            const initBtn = document.getElementById("init-btn");
-            if (initBtn) initBtn.style.display = "none";
-
-            statusDiv.innerText = "システムを初期化中...（しばらくお待ちください）";
+            initBtns.forEach(btn => { if (btn) btn.style.display = "none"; });
+            statusBoxes.forEach(box => box.innerText = "システムを初期化中...（しばらくお待ちください）");
 
             try {
                 const initProgressCallback = (progress) => {
-                    statusDiv.innerText = progress.text;
+                    statusBoxes.forEach(box => box.innerText = progress.text);
                 };
 
                 engine = await webllm.CreateMLCEngine(
@@ -262,29 +302,37 @@
                     { initProgressCallback: initProgressCallback }
                 );
 
-                statusDiv.innerText = "⚡ 準備完了！AIとチャットできます";
-                statusDiv.style.backgroundColor = "#e1f5fe";
-                userInput.disabled = false;
-                sendBtn.disabled = false;
+                statusBoxes.forEach(box => {
+                    box.innerText = "⚡ 準備完了！AIとチャットできます";
+                    box.style.backgroundColor = "#e1f5fe";
+                });
+                userInputs.forEach(input => input.disabled = false);
+                sendBtns.forEach(btn => btn.disabled = false);
             } catch (error) {
-                statusDiv.innerText = "エラー: WebGPU非対応か、デバイスのメモリ不足の可能性があります。";
-                statusDiv.style.backgroundColor = "#ffebee";
-                if(initBtn) initBtn.style.display = "inline-block";
+                statusBoxes.forEach(box => {
+                    box.innerText = "エラー: WebGPU非対応か、デバイスのメモリ不足の可能性があります。";
+                    box.style.backgroundColor = "#ffebee";
+                });
+                initBtns.forEach(btn => { if (btn) btn.style.display = "inline-block"; });
                 console.error(error);
             }
         };
 
-        // メッセージ送信・ストリーミング処理
+        // メッセージ送信・ストリーミング処理（両方の画面のチャット欄を同期）
         window.sendMessage = async function() {
-            const text = userInput.value.trim();
+            const activeInput = document.getElementById("ar-section").classList.contains("active") 
+                ? document.getElementById("ar-user-input") 
+                : document.getElementById("chat-user-input");
+
+            const text = activeInput.value.trim();
             if (!text || !engine) return;
 
-            userInput.value = "";
-            userInput.disabled = true;
-            sendBtn.disabled = true;
+            // 入力欄をクリアして一時無効化
+            userInputs.forEach(input => { input.value = ""; input.disabled = true; });
+            sendBtns.forEach(btn => btn.disabled = true);
 
             appendMessage(text, "user");
-            const assistantMsgSpan = appendMessage("", "assistant");
+            const assistantSpans = [appendMessage("", "assistant", 0), appendMessage("", "assistant", 1)];
 
             try {
                 const messages = [
@@ -301,34 +349,41 @@
                 for await (const chunk of replyStream) {
                     const delta = chunk.choices[0]?.delta?.content || "";
                     fullReply += delta;
-                    assistantMsgSpan.innerText = fullReply;
-                    chatContainer.scrollTop = chatContainer.scrollHeight;
+                    assistantSpans.forEach(span => span.innerText = fullReply);
+                    chatContainers.forEach(c => c.scrollTop = c.scrollHeight);
                 }
             } catch (error) {
-                assistantMsgSpan.innerText = "エラーが発生しました。";
+                assistantSpans.forEach(span => span.innerText = "エラーが発生しました。");
                 console.error(error);
             } finally {
-                userInput.disabled = false;
-                sendBtn.disabled = false;
-                userInput.focus();
+                userInputs.forEach(input => input.disabled = false);
+                sendBtns.forEach(btn => btn.disabled = false);
+                activeInput.focus();
             }
         };
 
-        function appendMessage(text, sender) {
-            const msgDiv = document.createElement("div");
-            msgDiv.className = `message ${sender}`;
-            const span = document.createElement("span");
-            span.innerText = text;
-            msgDiv.appendChild(span);
-            chatContainer.appendChild(msgDiv);
-            chatContainer.scrollTop = chatContainer.scrollHeight;
-            return span;
+        function appendMessage(text, sender, targetIndex = null) {
+            const spans = [];
+            chatContainers.forEach((container, idx) => {
+                if (targetIndex !== null && targetIndex !== idx) return;
+                const msgDiv = document.createElement("div");
+                msgDiv.className = `message ${sender}`;
+                const span = document.createElement("span");
+                span.innerText = text;
+                msgDiv.appendChild(span);
+                container.appendChild(msgDiv);
+                container.scrollTop = container.scrollHeight;
+                spans.push(span);
+            });
+            return targetIndex !== null ? spans[0] : spans;
         }
 
-        userInput.addEventListener("keypress", (e) => {
-            if (e.key === "Enter" && !sendBtn.disabled) {
-                sendMessage();
-            }
+        userInputs.forEach(input => {
+            input.addEventListener("keypress", (e) => {
+                if (e.key === "Enter" && !sendBtns[0].disabled) {
+                    sendMessage();
+                }
+            });
         });
     </script>
 </body>
